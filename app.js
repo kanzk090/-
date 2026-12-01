@@ -71,6 +71,38 @@
   }
   const phoneToEmail = phone => phone + "@" + EMAIL_DOMAIN;
 
+  const BANK = { account: "3465405", name: "هاشم شرف الدين عبدالله" };
+  const GENDER_AR = { male: "ذكر", female: "أنثى" };
+
+  const COUNTRIES = [
+    { n: "السودان", d: "249", c: ["الخرطوم","أم درمان","بحري","مدني","سنار","الدمازين","كوستي","ربك","الأبيض","نيالا","الفاشر","الجنينة","الضعين","كادقلي","الدلنج","القضارف","كسلا","بورتسودان","عطبرة","شندي","دنقلا"] },
+    { n: "مصر", d: "20", c: ["القاهرة","الجيزة","الإسكندرية","أسوان","الأقصر","أسيوط","المنصورة","طنطا","بورسعيد","السويس"] },
+    { n: "السعودية", d: "966", c: ["الرياض","جدة","مكة المكرمة","المدينة المنورة","الدمام","الخبر","الطائف","تبوك","أبها","بريدة"] },
+    { n: "الإمارات", d: "971", c: ["أبوظبي","دبي","الشارقة","عجمان","العين","رأس الخيمة"] },
+    { n: "قطر", d: "974", c: ["الدوحة","الريان","الوكرة"] },
+    { n: "الكويت", d: "965", c: ["مدينة الكويت","حولي","الفروانية"] },
+    { n: "البحرين", d: "973", c: ["المنامة","المحرق"] },
+    { n: "عُمان", d: "968", c: ["مسقط","صلالة","صحار"] },
+    { n: "اليمن", d: "967", c: ["صنعاء","عدن","تعز"] },
+    { n: "ليبيا", d: "218", c: ["طرابلس","بنغازي","مصراتة","الكفرة"] },
+    { n: "تشاد", d: "235", c: ["إنجمينا","أبشي"] },
+    { n: "جنوب السودان", d: "211", c: ["جوبا","واو","ملكال"] },
+    { n: "إريتريا", d: "291", c: ["أسمرا","مصوع"] },
+    { n: "إثيوبيا", d: "251", c: ["أديس أبابا"] },
+    { n: "الأردن", d: "962", c: ["عمّان","إربد","الزرقاء"] },
+    { n: "العراق", d: "964", c: ["بغداد","البصرة","أربيل"] }
+  ];
+
+  // الرقم الدولي = مفتاح الدولة + الرقم بدون الصفر الأول
+  function buildPhone(dial, raw) {
+    const d = String(raw || "")
+      .replace(/[٠-٩]/g, x => AR_DIGITS.indexOf(x))
+      .replace(/\D/g, "")
+      .replace(/^0+/, "");
+    if (!d) return "";
+    return d.startsWith(dial) && d.length >= dial.length + 9 ? d : dial + d;
+  }
+
   const daysLeft = iso => Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 864e5));
 
   /* 3. State */
@@ -80,6 +112,7 @@
     profile: null,
     sub: null,
     isAdmin: false,
+    pendingCount: 0,
     sections: [],
     branches: [],
     materials: [],
@@ -198,6 +231,12 @@
 
   /* 5b. Session, profile, access */
 
+  async function countPending() {
+    const { count } = await sb.from("subscriptions")
+      .select("user_id", { count: "exact", head: true }).eq("status", "pending");
+    return count || 0;
+  }
+
   async function loadSession() {
     const { data: { session } } = await sb.auth.getSession();
     state.currentUser = session ? session.user : null;
@@ -217,6 +256,7 @@
     state.profile = p.data;
     state.sub = s.data;
     state.isAdmin = !!p.data && p.data.role === "admin";
+    state.pendingCount = state.isAdmin ? await countPending() : 0;
     if (!state.sections.length) await loadData();
   }
 
@@ -280,6 +320,7 @@
   };
 
   const GUEST_PAGES = ["login", "register", "contact"];
+  const LIMITED_PAGES = ["subscription", "contact"];
   let routeToken = 0;
 
   function renderRoute() {
@@ -291,6 +332,11 @@
     if (!state.currentUser && !GUEST_PAGES.includes(page)) {
       page = "login";
       history.replaceState(null, "", "#/login");
+    }
+
+    if (state.currentUser && !hasAccess() && !LIMITED_PAGES.includes(page)) {
+      page = "subscription";
+      history.replaceState(null, "", "#/subscription");
     }
 
     if (page.startsWith("admin") && !state.isAdmin) {
@@ -369,13 +415,29 @@
 
   function updateMenu() {
     const user = !!state.currentUser;
+    const full = hasAccess();
     $$("#app-menu a, #app-menu button").forEach(n => {
+      const href = n.getAttribute("href");
       if (n.hasAttribute("data-admin-only")) n.hidden = !state.isAdmin;
       else if (n.hasAttribute("data-guest-only")) n.hidden = user;
       else if (n.hasAttribute("data-user-only")) n.hidden = !user;
-      else n.hidden = !user && !["#/contact"].includes(n.getAttribute("href"));
+      else if (!user) n.hidden = href !== "#/contact";
+      else n.hidden = !full && !["#/subscription", "#/contact"].includes(href);
+    });
+
+    const adm = $("#app-menu a[data-admin-only]");
+    if (adm) adm.textContent = "لوحة الإدارة" + (state.pendingCount ? " 🔔 " + state.pendingCount : "");
+    const rq = $('.admin-nav a[href="#/admin/requests"]');
+    if (rq) rq.textContent = "طلبات الاشتراك" + (state.pendingCount ? " 🔔 " + state.pendingCount : "");
+
+    let shown = 0;
+    $$("#tabbar a").forEach(a => {
+      const ok = user && (full || ["subscription", "contact"].includes(a.dataset.tab));
+      a.hidden = !ok;
+      if (ok) shown++;
     });
     $("#tabbar").hidden = !user;
+    $("#tabbar").style.gridTemplateColumns = "repeat(" + Math.max(shown, 1) + ", 1fr)";
   }
 
   /* 8. Cards */
@@ -753,32 +815,150 @@
     return "حدث خطأ، حاول مرة أخرى.";
   }
 
+  const mkOption = (v, t) => { const o = el("option", "", t); o.value = v; return o; };
+
+  function mkSelect(name, options) {
+    const s = el("select");
+    s.name = name;
+    options.forEach(([v, t]) => s.append(mkOption(v, t)));
+    return s;
+  }
+
+  function mkInput(name, type, attrs = {}) {
+    const i = el("input");
+    i.name = name;
+    i.type = type;
+    Object.entries(attrs).forEach(([k, v]) => i.setAttribute(k, v));
+    return i;
+  }
+
+  function field(text, ...controls) {
+    const l = el("label");
+    l.append(document.createTextNode(text), ...controls);
+    return l;
+  }
+
+  function passField(text, name, autocomplete) {
+    const wrap = el("div", "pass-wrap");
+    const input = mkInput(name, "password", { autocomplete });
+    const eye = el("button", "eye", "👁");
+    eye.type = "button";
+    eye.setAttribute("aria-label", "إظهار أو إخفاء كلمة المرور");
+    eye.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      eye.textContent = show ? "🙈" : "👁";
+    });
+    wrap.append(input, eye);
+    return field(text, wrap);
+  }
+
+  function phoneRow() {
+    const sel = mkSelect("country", COUNTRIES.map((c, i) => [String(i), c.n + " (+" + c.d + ")"]));
+    const num = mkInput("phone", "tel", {
+      dir: "ltr", inputmode: "numeric", autocomplete: "tel-national", placeholder: "الرقم بدون الصفر الأول"
+    });
+    const row = el("div", "phone-row");
+    row.append(sel, num);
+    return { sel, row };
+  }
+
+  function errorBox() {
+    const p = el("p", "form-error");
+    p.setAttribute("role", "alert");
+    p.hidden = true;
+    return p;
+  }
+
+  function submitButton(text) {
+    const b = el("button", "btn", text);
+    b.type = "submit";
+    return b;
+  }
+
+  function buildRegisterForm() {
+    const form = $("#form-register");
+    const { sel, row } = phoneRow();
+    const city = el("select");
+    city.name = "city";
+    const fillCities = () => {
+      city.replaceChildren(mkOption("", "اختر المدينة / السكن"),
+        ...COUNTRIES[sel.value].c.concat("أخرى").map(c => mkOption(c, c)));
+    };
+    sel.addEventListener("change", fillCities);
+    fillCities();
+
+    const gender = mkSelect("gender", [["", "اختر الجنس"], ["male", "ذكر"], ["female", "أنثى"]]);
+    const login = el("a", "", "لدي حساب بالفعل");
+    login.href = "#/login";
+
+    form.replaceChildren(
+      field("الاسم الكامل", mkInput("full_name", "text", { autocomplete: "name" })),
+      field("الدولة ورقم الهاتف", row),
+      field("المدينة / السكن", city),
+      field("الجنس", gender),
+      passField("كلمة المرور", "password", "new-password"),
+      passField("تأكيد كلمة المرور", "password2", "new-password"),
+      errorBox(), submitButton("إنشاء الحساب"), login
+    );
+  }
+
+  function buildLoginForm() {
+    const form = $("#form-login");
+    const { row } = phoneRow();
+    const forgot = el("button", "form-link", "هل نسيت كلمة المرور؟");
+    forgot.type = "button";
+    forgot.addEventListener("click", () => {
+      const msg = "السلام عليكم، نسيت كلمة المرور لحسابي في كنزك.\nرقم الهاتف: " + form.elements.phone.value;
+      window.open("https://wa.me/" + WHATSAPP_NUMBER + "?text=" + encodeURIComponent(msg), "_blank", "noopener");
+    });
+    const reg = el("a", "", "إنشاء حساب جديد");
+    reg.href = "#/register";
+
+    form.replaceChildren(
+      field("الدولة ورقم الهاتف", row),
+      passField("كلمة المرور", "password", "current-password"),
+      errorBox(), submitButton("دخول"), forgot, reg
+    );
+  }
+
+  const notifyAdmin = () => {
+    if (state.isAdmin && state.pendingCount)
+      showToast("🔔 لديك " + state.pendingCount + " طلب اشتراك بانتظار التفعيل");
+  };
+
   $("#form-register").addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
-    const fullName = form.full_name.value.trim();
-    const phone = normalizePhone(form.phone.value);
-    const password = form.password.value;
+    const f = form.elements;
+    const country = COUNTRIES[f.country.value];
+    const fullName = f.full_name.value.trim();
+    const phone = buildPhone(country.d, f.phone.value);
+    const password = f.password.value;
 
     if (fullName.length < 3) return formError(form, "اكتب اسمك الكامل.");
-    if (phone.length < 10) return formError(form, "رقم الهاتف غير صحيح.");
+    if (phone.length < country.d.length + 7) return formError(form, "رقم الهاتف غير صحيح.");
+    if (!f.city.value) return formError(form, "اختر المدينة أو السكن.");
+    if (!f.gender.value) return formError(form, "اختر الجنس.");
     if (password.length < 8) return formError(form, "كلمة المرور 8 أحرف على الأقل.");
+    if (password !== f.password2.value) return formError(form, "كلمتا المرور غير متطابقتين.");
 
     formError(form, "");
     setBusy(form, true);
     const { data, error } = await sb.auth.signUp({
       email: phoneToEmail(phone),
       password,
-      options: { data: { full_name: fullName, phone } }
+      options: { data: { full_name: fullName, phone, country: country.n, city: f.city.value, gender: f.gender.value } }
     });
+
+    if (error) { setBusy(form, false); return formError(form, authMessage(error)); }
+    if (!data.session) { setBusy(form, false); return formError(form, "تم إنشاء الحساب لكن تأكيد البريد ما زال مفعّلاً في Supabase."); }
+
+    await sb.rpc("request_subscription");   // التسجيل = طلب اشتراك تحت المراجعة
     setBusy(form, false);
-
-    if (error) return formError(form, authMessage(error));
-    if (!data.session) return formError(form, "تم إنشاء الحساب لكن تأكيد البريد ما زال مفعّلاً في Supabase.");
-
     form.reset();
     await loadSession();
-    showToast("تم إنشاء الحساب، بدأت تجربتك المجانية 🌿");
+    showToast("تم التسجيل بنجاح ✅");
     navigate("subscription");
     renderRoute();
   });
@@ -786,8 +966,9 @@
   $("#form-login").addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
-    const phone = normalizePhone(form.phone.value);
-    const password = form.password.value;
+    const f = form.elements;
+    const phone = buildPhone(COUNTRIES[f.country.value].d, f.phone.value);
+    const password = f.password.value;
 
     if (!phone || !password) return formError(form, "اكتب رقم الهاتف وكلمة المرور.");
 
@@ -802,6 +983,7 @@
     await loadSession();
     navigate("home");
     renderRoute();
+    notifyAdmin();
   });
 
   $("#form-verify").addEventListener("submit", event => {
@@ -822,9 +1004,29 @@
 
   /* 15. Subscription */
 
+  function infoRow(label, value, ltr) {
+    const row = el("div", "kvrow");
+    const v = el("strong", "", value || "—");
+    if (ltr) v.dir = "ltr";
+    row.append(el("span", "muted", label), v);
+    return row;
+  }
+
+  function subExtra() {
+    let box = $("#sub-extra");
+    if (!box) {
+      box = el("div");
+      box.id = "sub-extra";
+      $("#view-subscription").append(box);
+    }
+    return box;
+  }
+
   function renderSubscription() {
-    const ids = ["#sub-trial", "#sub-trial-ended", "#sub-request", "#sub-request-status", "#sub-expired"];
-    ids.forEach(i => { $(i).hidden = true; });
+    ["#sub-trial", "#sub-trial-ended", "#sub-request", "#sub-request-status", "#sub-expired"]
+      .forEach(i => { $(i).hidden = true; });
+    const extra = subExtra();
+    extra.replaceChildren();
     $("#sub-remaining").textContent = "";
 
     if (!state.currentUser) {
@@ -833,46 +1035,67 @@
       return;
     }
 
-    $("#sub-status-title").textContent = "حالة الحساب";
-    $("#sub-price-text").textContent = "بعد إرسال الطلب تتواصل معك الإدارة لإتمام الدفع وتفعيل اشتراكك.";
-
-    if (state.isAdmin) {
-      $("#sub-status-text").textContent = "حساب إدارة، وصول كامل.";
-      return;
-    }
-
+    const p = state.profile || {};
     const sub = state.sub || { status: "none" };
+    const active = subActive();
+    let title, text;
 
-    if (subActive()) {
-      $("#sub-status-text").textContent = "اشتراكك فعّال ✅";
+    if (state.isAdmin) { title = "حساب الإدارة"; text = "وصول كامل."; }
+    else if (active) {
+      title = "اشتراكك فعّال ✅"; text = "يمكنك تصفح الموسوعة كاملة.";
       $("#sub-remaining").textContent = "المتبقي: " + daysLeft(sub.ends_at) + " يوم";
-      return;
+    }
+    else if (sub.status === "pending") {
+      title = "تم التسجيل بنجاح ✅";
+      text = "حسابك الآن تحت المراجعة. يُفعَّل الاشتراك بعد الدفع وتأكيد الإدارة.";
+    }
+    else if (sub.status === "rejected") {
+      title = "لم يتم تفعيل الاشتراك";
+      text = "يمكنك إرسال طلب جديد بعد الدفع أو التواصل مع الإدارة.";
+    }
+    else {
+      title = sub.status === "none" ? "الاشتراك غير فعّال" : "انتهى اشتراكك";
+      text = "للمتابعة قم بالدفع ثم أرسل الإشعار للإدارة.";
+    }
+    $("#sub-status-title").textContent = title;
+    $("#sub-status-text").textContent = text;
+
+    const acc = el("div", "info-card");
+    acc.append(el("h2", "", "بيانات حسابك"),
+      infoRow("الاسم", p.full_name), infoRow("الهاتف", p.phone, true),
+      infoRow("الدولة", p.country), infoRow("المدينة", p.city),
+      infoRow("الجنس", GENDER_AR[p.gender]));
+    extra.append(acc);
+
+    if (state.isAdmin || active) return;
+
+    const pay = el("div", "info-card pay-box");
+    const actions = el("div", "contact-actions");
+    const copy = el("button", "btn btn-outline", "نسخ رقم الحساب");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(BANK.account); showToast("تم نسخ رقم الحساب"); }
+      catch { showToast("رقم الحساب: " + BANK.account); }
+    });
+    const msg = "السلام عليكم، قمت بتحويل رسوم الاشتراك في كنزك.\nالاسم: " + (p.full_name || "") + "\nالهاتف: " + (p.phone || "");
+    const wa = el("a", "btn btn-whatsapp", "💬 إرسال إشعار التحويل");
+    wa.href = "https://wa.me/" + WHATSAPP_NUMBER + "?text=" + encodeURIComponent(msg);
+    wa.target = "_blank";
+    wa.rel = "noopener";
+    actions.append(wa, copy);
+
+    if (sub.status !== "pending") {
+      const req = el("button", "btn", "إرسال طلب الاشتراك");
+      req.type = "button";
+      req.addEventListener("click", requestSubscription);
+      actions.append(req);
     }
 
-    $("#sub-status-text").textContent = trialActive()
-      ? "أنت في فترة التجربة المجانية."
-      : "ليس لديك اشتراك فعّال.";
-
-    if (sub.status === "pending") {
-      $("#sub-request-status-text").textContent = "طلبك قيد المراجعة. تواصل مع الإدارة لإتمام الدفع.";
-      $("#sub-request-status").hidden = false;
-      return;
-    }
-
-    if (trialActive()) {
-      $("#trial-remaining").textContent = "المتبقي: " + daysLeft(state.profile.trial_ends_at) + " يوم";
-      $("#sub-trial").hidden = false;
-    } else {
-      $("#sub-trial-ended").hidden = false;
-    }
-
-    if (sub.status === "rejected") {
-      $("#sub-request-status-text").textContent = "تم رفض الطلب السابق. يمكنك إرسال طلب جديد أو التواصل مع الإدارة.";
-      $("#sub-request-status").hidden = false;
-    }
-
-    const wasActive = sub.status === "expired" || sub.status === "active";
-    $(wasActive ? "#sub-expired" : "#sub-request").hidden = false;
+    pay.append(el("h2", "", "طريقة الدفع (بنكك)"),
+      infoRow("رقم الحساب", BANK.account, true), infoRow("اسم الحساب", BANK.name),
+      el("p", "muted", "بعد التحويل أرسل صورة الإشعار عبر واتساب ليتأكد المسؤول من وصول المبلغ ويفعّل اشتراكك."),
+      actions);
+    extra.append(pay);
   }
 
   async function requestSubscription() {
@@ -917,7 +1140,7 @@
     const list = $("#admin-requests-list");
     list.replaceChildren();
     const { data, error } = await sb.from("subscriptions")
-      .select("user_id, requested_at, profiles(full_name, phone)")
+      .select("user_id, requested_at, profiles(full_name, phone, country, city, gender)")
       .eq("status", "pending").order("requested_at");
     if (error) throw error;
 
@@ -927,8 +1150,9 @@
       const p = r.profiles || {};
       const box = el("div");
       const date = r.requested_at ? new Date(r.requested_at).toLocaleDateString("ar") : "";
-      const info = el("p", "muted", [p.phone, date].filter(Boolean).join(" · "));
-      info.dir = "ltr";
+      const info = el("p", "muted", [p.country, p.city, GENDER_AR[p.gender], date].filter(Boolean).join(" · "));
+      const tel = el("p", "muted", p.phone || "");
+      tel.dir = "ltr";
       const actions = el("div", "contact-actions");
       const ok = el("button", "btn", "تفعيل 30 يوم");
       ok.type = "button";
@@ -937,7 +1161,7 @@
       no.type = "button";
       no.addEventListener("click", () => decide(r.user_id, false));
       actions.append(ok, no);
-      box.append(el("h3", "", p.full_name || "بدون اسم"), info, actions);
+      box.append(el("h3", "", p.full_name || "بدون اسم"), tel, info, actions);
       list.append(box);
     });
   }
@@ -946,7 +1170,7 @@
     const list = $("#admin-users-list");
     list.replaceChildren();
     const { data, error } = await sb.from("profiles")
-      .select("id, full_name, phone, role, trial_ends_at, created_at, subscriptions(status, ends_at)")
+      .select("id, full_name, phone, country, city, role, trial_ends_at, created_at, subscriptions(status, ends_at)")
       .order("created_at", { ascending: false });
     if (error) throw error;
 
@@ -963,7 +1187,8 @@
       const box = el("div");
       const phone = el("p", "muted", u.phone || "");
       phone.dir = "ltr";
-      box.append(el("h3", "", u.full_name || "بدون اسم"), phone, el("p", "", status));
+      box.append(el("h3", "", u.full_name || "بدون اسم"), phone,
+        el("p", "muted", [u.country, u.city].filter(Boolean).join(" · ")), el("p", "", status));
       list.append(box);
     });
   }
@@ -1000,6 +1225,23 @@
     event.target.hidden = true;
   });
 
+  function injectStyles() {
+    const st = document.createElement("style");
+    st.textContent = `
+      .pass-wrap{position:relative}
+      .pass-wrap input{padding-inline-end:50px}
+      .eye{position:absolute;top:0;bottom:0;inset-inline-end:4px;width:44px;border:0;background:transparent;font-size:19px}
+      .phone-row{display:flex;gap:8px}
+      .phone-row select{flex:0 0 48%;width:auto}
+      .phone-row input{flex:1;min-width:0}
+      .form-link{background:none;border:0;color:var(--accent-text);font-weight:700;text-align:start;padding:4px 0}
+      .kvrow{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px dashed var(--border)}
+      .kvrow:last-of-type{border-bottom:0}
+      .pay-box{border-right:4px solid var(--gold)}
+      #sub-extra .info-card{margin:12px 0}`;
+    document.head.append(st);
+  }
+
   /* 19. Init */
 
   async function start() {
@@ -1014,11 +1256,15 @@
     }
     state.ready = true;
     renderRoute();
+    notifyAdmin();
   }
 
   $("#btn-retry").addEventListener("click", start);
 
   function init() {
+    injectStyles();
+    buildRegisterForm();
+    buildLoginForm();
     setupContacts();
     updateMenu();
     if (sb) {
@@ -1030,6 +1276,16 @@
       });
     }
     start();
+
+    // تنبيه الأدمن بطلبات الاشتراك الجديدة (كل دقيقة)
+    setInterval(async () => {
+      if (!state.isAdmin) return;
+      const n = await countPending();
+      if (n > state.pendingCount) showToast("🔔 وصل طلب اشتراك جديد");
+      state.pendingCount = n;
+      updateMenu();
+      if (state.currentView === "admin-requests") renderRoute();
+    }, 60000);
   }
 
   if (document.readyState === "loading") {
