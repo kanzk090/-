@@ -1,5 +1,5 @@
 /* ==================================================
-   KANZAK — Application Engine | Version 1.1
+   KANZAK — Application Engine | Version 2.0 (Supabase)
    ================================================== */
 
 "use strict";
@@ -8,8 +8,17 @@
 
   /* 1. Config */
 
-  const WHATSAPP_NUMBER = "249998607716"; // بصيغة دولية بدون + (السودان 249)
+  const SUPABASE_URL = "https://iybjxntkkchevbxvjarh.supabase.co";
+  const SUPABASE_KEY = "sb_publishable__yKF9F2UFDZ_NpmbKb6Wsg_bpTGlz3t"; // مفتاح عام (publishable) وآمن مع RLS
+  const WHATSAPP_NUMBER = "249998607716";
   const PHONE = "0998607716";
+  const EMAIL_DOMAIN = "kanzak.app"; // الهاتف يتحول إلى بريد داخلي
+
+  const sb = window.supabase
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true }
+      })
+    : null;
 
   /* 2. Helpers */
 
@@ -22,7 +31,7 @@
     return String(value ?? "")
       .normalize("NFKC")
       .toLowerCase()
-      .replace(/[\u064B-\u065F\u0670\u0640]/g, "")   // التشكيل والتطويل
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
       .replace(/[أإآٱ]/g, "ا")
       .replace(/ة/g, "ه")
       .replace(/ى/g, "ي")
@@ -51,10 +60,25 @@
     return node;
   }
 
+  // 0998607716 -> 249998607716 ؛ يقبل الأرقام العربية
+  function normalizePhone(raw) {
+    let d = String(raw || "")
+      .replace(/[٠-٩]/g, x => AR_DIGITS.indexOf(x))
+      .replace(/\D/g, "");
+    if (d.startsWith("00")) d = d.slice(2);
+    else if (d.startsWith("0")) d = "249" + d.slice(1);
+    return d;
+  }
+  const phoneToEmail = phone => phone + "@" + EMAIL_DOMAIN;
+
+  const daysLeft = iso => Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 864e5));
+
   /* 3. State */
 
   const state = {
     currentUser: null,
+    profile: null,
+    sub: null,
     isAdmin: false,
     sections: [],
     branches: [],
@@ -137,44 +161,18 @@
     $("#state-empty").hidden = false;
   }
 
-  /* 5. Data loading and validation */
+  /* 5. Data loading (Supabase) */
 
-  const SECTIONS_FILE = "data/sections.json";
-  const BRANCHES_FILE = "data/branches.json";
-
-  async function fetchJSON(url) {
-    const response = await fetch(url, { cache: "no-cache" });
-    if (!response.ok) throw new Error(url + " (" + response.status + ")");
-    return response.json();
-  }
-
-  function validateData() {
-    const warnings = [];
-    const sectionIds = new Set(state.sections.map(s => String(s.id)));
-    const branchById = new Map(state.branches.map(b => [String(b.id), b]));
-    const seen = new Set();
-
-    state.branches.forEach(b => {
-      if (!sectionIds.has(String(b.section_id)))
-        warnings.push("فرع بقسم غير موجود: " + b.id);
-      if (!b.file) warnings.push("فرع بدون ملف: " + b.id);
-    });
-
-    state.materials.forEach((m, i) => {
-      const id = String(m.id ?? "");
-      const branch = branchById.get(String(m.branch_id));
-
-      if (!id) warnings.push("مادة بدون id (رقم " + (i + 1) + ")");
-      else if (seen.has(id)) warnings.push("id مكرر: " + id);
-      seen.add(id);
-
-      if (!m.name_ar) warnings.push("مادة بدون اسم عربي: " + id);
-      if (!branch) warnings.push("مادة بفرع غير موجود: " + id);
-      else if (branch.id_prefix && !id.startsWith(branch.id_prefix + "-"))
-        warnings.push("id لا يطابق بادئة الفرع (" + branch.id_prefix + "-): " + id);
-    });
-
-    return warnings;
+  async function fetchAll(table, order) {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from(table).select("*")
+        .order(order).range(from, from + 999);
+      if (error) throw error;
+      rows.push(...data);
+      if (data.length < 1000) break;
+    }
+    return rows;
   }
 
   function buildSearchIndex() {
@@ -186,39 +184,43 @@
   }
 
   async function loadData() {
-    const [sections, branches] = await Promise.all([
-      fetchJSON(SECTIONS_FILE),
-      fetchJSON(BRANCHES_FILE)
+    if (!sb) throw new Error("supabase library missing");
+    const [sections, branches, materials] = await Promise.all([
+      fetchAll("sections", "sort_order"),
+      fetchAll("branches", "sort_order"),
+      fetchAll("materials_public", "name_ar")   // أسماء فقط، مفتوحة للزوار
     ]);
     state.sections = sections;
     state.branches = branches;
-
-    // ملف لكل فرع؛ فشل ملف واحد لا يوقف التطبيق
-    const results = await Promise.allSettled(
-      branches.map(b => b.file ? fetchJSON(b.file) : Promise.resolve([]))
-    );
-
-    const warnings = [];
-    state.materials = [];
-
-    results.forEach((result, index) => {
-      const branch = branches[index];
-      if (result.status === "fulfilled" && Array.isArray(result.value)) {
-        result.value.forEach(material => {
-          if (!material.branch_id) material.branch_id = branch.id;
-          if (String(material.branch_id) !== String(branch.id))
-            warnings.push("مادة في ملف فرع آخر: " + material.id);
-          state.materials.push(material);
-        });
-      } else {
-        warnings.push("تعذر تحميل ملف الفرع: " + branch.file);
-      }
-    });
-
-    state.dataWarnings = warnings.concat(validateData());
-    state.dataWarnings.forEach(w => console.warn("[KANZAK data]", w));
+    state.materials = materials;
     buildSearchIndex();
   }
+
+  /* 5b. Session, profile, access */
+
+  async function loadSession() {
+    const { data: { session } } = await sb.auth.getSession();
+    state.currentUser = session ? session.user : null;
+    state.profile = null;
+    state.sub = null;
+    state.isAdmin = false;
+    if (!session) return;
+
+    const uid = session.user.id;
+    const [p, s] = await Promise.all([
+      sb.from("profiles").select("*").eq("id", uid).maybeSingle(),
+      sb.from("subscriptions").select("*").eq("user_id", uid).maybeSingle()
+    ]);
+    state.profile = p.data;
+    state.sub = s.data;
+    state.isAdmin = !!p.data && p.data.role === "admin";
+  }
+
+  const trialActive = () =>
+    !!(state.profile && state.profile.trial_ends_at && new Date(state.profile.trial_ends_at) > Date.now());
+  const subActive = () =>
+    !!(state.sub && state.sub.status === "active" && state.sub.ends_at && new Date(state.sub.ends_at) > Date.now());
+  const hasAccess = () => state.isAdmin || trialActive() || subActive();
 
   /* 6. Routing */
 
@@ -268,8 +270,12 @@
     material: renderMaterial,
     search: renderSearch,
     subscription: renderSubscription,
-    admin: renderAdmin
+    admin: renderAdmin,
+    "admin-requests": renderAdminRequests,
+    "admin-users": renderAdminUsers
   };
+
+  let routeToken = 0;
 
   function renderRoute() {
     if (!state.ready) return;
@@ -285,8 +291,30 @@
     hideStates();
     hideAllViews();
 
-    // المُعرِض يعيد نصاً عند عدم وجود العنصر المطلوب
-    const problem = renderers[page] ? renderers[page](id) : null;
+    const token = ++routeToken;
+    let out = null;
+    try {
+      out = renderers[page] ? renderers[page](id) : null;
+    } catch (error) {
+      console.error(error);
+      out = "حدث خطأ أثناء عرض الصفحة.";
+    }
+
+    if (out && typeof out.then === "function") {
+      showLoading();
+      out.then(r => { if (token === routeToken) finishRoute(page, r); })
+         .catch(error => {
+           console.error(error);
+           if (token === routeToken) finishRoute(page, "حدث خطأ أثناء التحميل.");
+         });
+    } else {
+      finishRoute(page, out);
+    }
+  }
+
+  function finishRoute(page, problem) {
+    hideStates();
+    hideAllViews();
 
     if (typeof problem === "string") {
       showEmpty(problem);
@@ -345,6 +373,11 @@
     "fragrance-flavor": "🌸"
   };
 
+  const sectionIcon = id => {
+    const s = findSection(id);
+    return (s && s.icon) || SECTION_ICONS[id] || "";
+  };
+
   function createCard(title, description, href, opts = {}) {
     const card = el("a", "card");
     card.href = href;
@@ -372,16 +405,16 @@
     return state.materials.filter(m => ids.has(String(m.branch_id))).length;
   };
 
-  /* 9. Sections (بلاطات الأقسام) */
+  /* 9. Sections */
 
   function createTile(section) {
     const tile = el("a", "tile");
     tile.href = "#/section/" + encodeURIComponent(section.id);
     const sub = el("p", "tile-sub",
       [section.name_en, countMaterialsInSection(section.id)]
-        .filter(v => v !== undefined && v !== "").join(" · "));
+        .filter(v => v !== undefined && v !== null && v !== "").join(" · "));
     sub.dir = "ltr";
-    tile.append(el("span", "tile-icon", SECTION_ICONS[section.id] || "🔹"),
+    tile.append(el("span", "tile-icon", sectionIcon(section.id) || "🔹"),
                 el("h3", "", section.name), sub);
     return tile;
   }
@@ -397,7 +430,7 @@
     });
   }
 
-  /* 10. مواد القسم (قسم ثم مادة مباشرة) */
+  /* 10. Section materials */
 
   function updateMaterialsList() {
     const sectionId = state.currentSection;
@@ -435,7 +468,7 @@
         material.name_ar,
         material.name_en,
         "#/material/" + encodeURIComponent(material.id),
-        { icon: SECTION_ICONS[sectionId] || "🧴", meta }
+        { icon: sectionIcon(sectionId) || "🧴", meta }
       ));
     });
 
@@ -445,7 +478,6 @@
     }
   }
 
-  // أزرار تصفية حسب النوع (الفرع) داخل القسم، تظهر فقط لو فيه أكثر من نوع
   function renderBranchChips(sectionId) {
     const box = $("#branch-filter");
     box.replaceChildren();
@@ -489,8 +521,8 @@
     state.currentSection = sectionId;
     renderBranchChips(sectionId);
 
-    $("#materials-title").textContent =
-      (SECTION_ICONS[sectionId] ? SECTION_ICONS[sectionId] + " " : "") + section.name;
+    const icon = sectionIcon(sectionId);
+    $("#materials-title").textContent = (icon ? icon + " " : "") + section.name;
     updateMaterialsList();
   }
 
@@ -507,7 +539,6 @@
     "safety", "references"
   ];
 
-  // نص عادي مع تحويل الروابط (http/https فقط) إلى روابط آمنة
   function appendText(parent, text, linkify) {
     const value = String(text);
     if (!linkify) {
@@ -563,14 +594,25 @@
     });
   }
 
-  function renderMaterial(materialId) {
-    const material = findMaterial(materialId);
-    if (!material) return "المادة غير موجودة.";
+  const LOCKED_MSG = "الملف العلمي الكامل للمشتركين. سجّل الدخول وابدأ تجربتك المجانية أو اطلب الاشتراك.";
+
+  // الملف الكامل يُجلب من الخادم؛ بدون تجربة/اشتراك يرفض الخادم الطلب (RLS)
+  async function renderMaterial(materialId) {
+    const base = findMaterial(materialId);
+    if (!base) return "المادة غير موجودة.";
+    if (!state.currentUser || !hasAccess()) return LOCKED_MSG;
+
+    if (!base._full) {
+      const { data, error } = await sb.from("materials").select("*").eq("id", materialId).maybeSingle();
+      if (error) throw error;
+      if (!data) return LOCKED_MSG;
+      base._full = data;
+    }
+    const material = Object.assign({}, base._full, { references: base._full.sources });
 
     $("#m-name-ar").textContent = material.name_ar || "";
     $("#m-name-en").textContent = material.name_en || "";
 
-    // روابط القسم والفرع
     const links = $("#m-sections-links");
     links.replaceChildren();
     const branch = findBranch(material.branch_id);
@@ -595,7 +637,6 @@
       renderValue(body, value, field === "references");
     });
 
-    // بطاقات المعلومات السريعة
     const facts = $("#m-facts");
     facts.replaceChildren();
     [["CAS", material.cas, true], ["INCI", material.inci, true]]
@@ -675,48 +716,163 @@
     submitSearch($("#search-page-input").value);
   });
 
-  /* 14. Accounts (يتطلب خادماً) */
+  /* 14. Accounts (Supabase Auth) */
 
-  function backendRequired(event) {
-    event.preventDefault();
-    showToast("يلزم ربط خادم آمن لتفعيل هذه الخدمة.");
+  function formError(form, message) {
+    const box = $(".form-error", form);
+    box.textContent = message || "";
+    box.hidden = !message;
   }
 
-  $("#form-register").addEventListener("submit", backendRequired);
-  $("#form-login").addEventListener("submit", backendRequired);
-  $("#form-verify").addEventListener("submit", backendRequired);
+  function setBusy(form, busy) {
+    $$("button[type=submit]", form).forEach(b => { b.disabled = busy; });
+  }
 
-  $("#btn-resend-code").addEventListener("click", () => {
-    showToast("خدمة إرسال رمز التحقق غير مفعّلة.");
+  function authMessage(error) {
+    const m = String((error && error.message) || "");
+    if (/already registered|already been registered/i.test(m)) return "هذا الرقم مسجّل من قبل، سجّل الدخول.";
+    if (/invalid login/i.test(m)) return "رقم الهاتف أو كلمة المرور غير صحيحة.";
+    if (/database error/i.test(m)) return "تعذر إنشاء الحساب، ربما الرقم مستخدم من قبل.";
+    if (/rate limit|too many/i.test(m)) return "محاولات كثيرة، انتظر قليلاً ثم أعد المحاولة.";
+    if (/network|fetch/i.test(m)) return "تعذر الاتصال بالخادم، تحقق من الإنترنت.";
+    return "حدث خطأ، حاول مرة أخرى.";
+  }
+
+  $("#form-register").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fullName = form.full_name.value.trim();
+    const phone = normalizePhone(form.phone.value);
+    const password = form.password.value;
+
+    if (fullName.length < 3) return formError(form, "اكتب اسمك الكامل.");
+    if (phone.length < 10) return formError(form, "رقم الهاتف غير صحيح.");
+    if (password.length < 8) return formError(form, "كلمة المرور 8 أحرف على الأقل.");
+
+    formError(form, "");
+    setBusy(form, true);
+    const { data, error } = await sb.auth.signUp({
+      email: phoneToEmail(phone),
+      password,
+      options: { data: { full_name: fullName, phone } }
+    });
+    setBusy(form, false);
+
+    if (error) return formError(form, authMessage(error));
+    if (!data.session) return formError(form, "تم إنشاء الحساب لكن تأكيد البريد ما زال مفعّلاً في Supabase.");
+
+    form.reset();
+    await loadSession();
+    showToast("تم إنشاء الحساب، بدأت تجربتك المجانية 🌿");
+    navigate("subscription");
+    renderRoute();
   });
 
-  $("#btn-logout").addEventListener("click", () => {
-    state.currentUser = null;
-    state.isAdmin = false;
-    updateMenu();
+  $("#form-login").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const phone = normalizePhone(form.phone.value);
+    const password = form.password.value;
+
+    if (!phone || !password) return formError(form, "اكتب رقم الهاتف وكلمة المرور.");
+
+    formError(form, "");
+    setBusy(form, true);
+    const { error } = await sb.auth.signInWithPassword({ email: phoneToEmail(phone), password });
+    setBusy(form, false);
+
+    if (error) return formError(form, authMessage(error));
+
+    form.reset();
+    await loadSession();
     navigate("home");
+    renderRoute();
+  });
+
+  $("#form-verify").addEventListener("submit", event => {
+    event.preventDefault();
+    showToast("التحقق برمز الهاتف غير مستخدم.");
+  });
+  $("#btn-resend-code").addEventListener("click", () => {
+    showToast("التحقق برمز الهاتف غير مستخدم.");
+  });
+
+  $("#btn-logout").addEventListener("click", async () => {
+    await sb.auth.signOut();
+    await loadSession();
+    navigate("home");
+    renderRoute();
     showToast("تم تسجيل الخروج.");
   });
 
   /* 15. Subscription */
 
   function renderSubscription() {
-    $("#sub-status-title").textContent = state.currentUser ? "حالة الحساب" : "زائر";
-    $("#sub-status-text").textContent = state.currentUser
-      ? "تعذر التحقق من حالة الاشتراك دون الخادم."
-      : "سجل الدخول أولاً لمعرفة حالة اشتراكك.";
+    const ids = ["#sub-trial", "#sub-trial-ended", "#sub-request", "#sub-request-status", "#sub-expired"];
+    ids.forEach(i => { $(i).hidden = true; });
     $("#sub-remaining").textContent = "";
+
+    if (!state.currentUser) {
+      $("#sub-status-title").textContent = "زائر";
+      $("#sub-status-text").textContent = "سجّل الدخول أولاً لمعرفة حالة اشتراكك.";
+      return;
+    }
+
+    $("#sub-status-title").textContent = "حالة الحساب";
+    $("#sub-price-text").textContent = "بعد إرسال الطلب تتواصل معك الإدارة لإتمام الدفع وتفعيل اشتراكك.";
+
+    if (state.isAdmin) {
+      $("#sub-status-text").textContent = "حساب إدارة، وصول كامل.";
+      return;
+    }
+
+    const sub = state.sub || { status: "none" };
+
+    if (subActive()) {
+      $("#sub-status-text").textContent = "اشتراكك فعّال ✅";
+      $("#sub-remaining").textContent = "المتبقي: " + daysLeft(sub.ends_at) + " يوم";
+      return;
+    }
+
+    $("#sub-status-text").textContent = trialActive()
+      ? "أنت في فترة التجربة المجانية."
+      : "ليس لديك اشتراك فعّال.";
+
+    if (sub.status === "pending") {
+      $("#sub-request-status-text").textContent = "طلبك قيد المراجعة. تواصل مع الإدارة لإتمام الدفع.";
+      $("#sub-request-status").hidden = false;
+      return;
+    }
+
+    if (trialActive()) {
+      $("#trial-remaining").textContent = "المتبقي: " + daysLeft(state.profile.trial_ends_at) + " يوم";
+      $("#sub-trial").hidden = false;
+    } else {
+      $("#sub-trial-ended").hidden = false;
+    }
+
+    if (sub.status === "rejected") {
+      $("#sub-request-status-text").textContent = "تم رفض الطلب السابق. يمكنك إرسال طلب جديد أو التواصل مع الإدارة.";
+      $("#sub-request-status").hidden = false;
+    }
+
+    const wasActive = sub.status === "expired" || sub.status === "active";
+    $(wasActive ? "#sub-expired" : "#sub-request").hidden = false;
   }
 
-  $("#btn-request-sub").addEventListener("click", () => {
-    showToast("خدمة الاشتراكات تحتاج إلى ربط الخادم.");
-  });
+  async function requestSubscription() {
+    if (!state.currentUser) { navigate("login"); return; }
+    const { error } = await sb.rpc("request_subscription");
+    if (error) { showToast("تعذر إرسال الطلب، حاول لاحقاً."); return; }
+    showToast("تم إرسال طلب الاشتراك ✅");
+    await loadSession();
+    renderRoute();
+  }
 
-  $("#btn-renew-sub").addEventListener("click", () => {
-    showToast("خدمة التجديد غير مفعّلة.");
-  });
+  $("#btn-request-sub").addEventListener("click", requestSubscription);
+  $("#btn-renew-sub").addEventListener("click", requestSubscription);
 
-  /* 16. Admin (الحماية الفعلية في الخادم فقط) */
+  /* 16. Admin (الحماية الفعلية في RLS والدوال) */
 
   function renderAdmin() {
     const container = $("#admin-stats");
@@ -725,8 +881,7 @@
     [
       ["الأقسام", state.sections.length],
       ["الفروع", state.branches.length],
-      ["المواد", state.materials.length],
-      ["تنبيهات البيانات", (state.dataWarnings || []).length]
+      ["المواد", state.materials.length]
     ].forEach(([name, count]) => {
       const card = el("div", "info-card");
       card.append(el("h3", "", name), el("p", "", String(count)));
@@ -734,8 +889,72 @@
     });
   }
 
+  async function decide(userId, approve) {
+    const msg = approve ? "تفعيل الاشتراك لمدة 30 يوماً؟" : "رفض الطلب؟";
+    if (!confirm(msg)) return;
+    const { error } = await sb.rpc("admin_decide", { p_user: userId, p_approve: approve, p_days: 30 });
+    if (error) { showToast("فشلت العملية."); return; }
+    showToast(approve ? "تم التفعيل ✅" : "تم الرفض");
+    renderRoute();
+  }
+
+  async function renderAdminRequests() {
+    const list = $("#admin-requests-list");
+    list.replaceChildren();
+    const { data, error } = await sb.from("subscriptions")
+      .select("user_id, requested_at, profiles(full_name, phone)")
+      .eq("status", "pending").order("requested_at");
+    if (error) throw error;
+
+    if (!data.length) list.append(el("p", "muted", "لا توجد طلبات معلّقة."));
+
+    data.forEach(r => {
+      const p = r.profiles || {};
+      const box = el("div");
+      const date = r.requested_at ? new Date(r.requested_at).toLocaleDateString("ar") : "";
+      const info = el("p", "muted", [p.phone, date].filter(Boolean).join(" · "));
+      info.dir = "ltr";
+      const actions = el("div", "contact-actions");
+      const ok = el("button", "btn", "تفعيل 30 يوم");
+      ok.type = "button";
+      ok.addEventListener("click", () => decide(r.user_id, true));
+      const no = el("button", "btn btn-outline", "رفض");
+      no.type = "button";
+      no.addEventListener("click", () => decide(r.user_id, false));
+      actions.append(ok, no);
+      box.append(el("h3", "", p.full_name || "بدون اسم"), info, actions);
+      list.append(box);
+    });
+  }
+
+  async function renderAdminUsers() {
+    const list = $("#admin-users-list");
+    list.replaceChildren();
+    const { data, error } = await sb.from("profiles")
+      .select("id, full_name, phone, role, trial_ends_at, created_at, subscriptions(status, ends_at)")
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+
+    if (!data.length) list.append(el("p", "muted", "لا يوجد مستخدمون بعد."));
+
+    data.forEach(u => {
+      const s = Array.isArray(u.subscriptions) ? u.subscriptions[0] : u.subscriptions;
+      const active = s && s.status === "active" && new Date(s.ends_at) > Date.now();
+      const trial = new Date(u.trial_ends_at) > Date.now();
+      const status = u.role === "admin" ? "أدمن"
+        : active ? "مشترك (" + daysLeft(s.ends_at) + " يوم)"
+        : trial ? "تجربة (" + daysLeft(u.trial_ends_at) + " يوم)"
+        : s && s.status === "pending" ? "طلب معلّق" : "منتهي";
+      const box = el("div");
+      const phone = el("p", "muted", u.phone || "");
+      phone.dir = "ltr";
+      box.append(el("h3", "", u.full_name || "بدون اسم"), phone, el("p", "", status));
+      list.append(box);
+    });
+  }
+
   $("#btn-admin-add-material").addEventListener("click", () => {
-    navigate("admin/material-edit");
+    showToast("إضافة المواد من اللوحة قيد التجهيز.");
   });
 
   /* 17. Contacts */
@@ -771,14 +990,10 @@
   async function start() {
     showLoading();
     try {
-      await loadData();
+      await Promise.all([loadData(), loadSession()]);
     } catch (error) {
       console.error(error);
-      showError(
-        location.protocol === "file:"
-          ? "لا يمكن تحميل البيانات من ملف مباشر. شغّل التطبيق عبر خادم محلي (مثال: python -m http.server)."
-          : "تعذر تحميل البيانات. تحقق من الاتصال وحاول مجدداً."
-      );
+      showError("تعذر تحميل البيانات. تحقق من الاتصال وحاول مجدداً.");
       return;
     }
     state.ready = true;
@@ -790,6 +1005,14 @@
   function init() {
     setupContacts();
     updateMenu();
+    if (sb) {
+      sb.auth.onAuthStateChange(event => {
+        if (!state.ready) return;
+        if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "USER_UPDATED") {
+          setTimeout(async () => { await loadSession(); renderRoute(); }, 0);
+        }
+      });
+    }
     start();
   }
 
