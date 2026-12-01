@@ -204,7 +204,10 @@
     state.profile = null;
     state.sub = null;
     state.isAdmin = false;
-    if (!session) return;
+    if (!session) {
+      state.sections = []; state.branches = []; state.materials = [];
+      return;
+    }
 
     const uid = session.user.id;
     const [p, s] = await Promise.all([
@@ -214,6 +217,7 @@
     state.profile = p.data;
     state.sub = s.data;
     state.isAdmin = !!p.data && p.data.role === "admin";
+    if (!state.sections.length) await loadData();
   }
 
   const trialActive = () =>
@@ -275,6 +279,7 @@
     "admin-users": renderAdminUsers
   };
 
+  const GUEST_PAGES = ["login", "register", "contact"];
   let routeToken = 0;
 
   function renderRoute() {
@@ -282,6 +287,11 @@
     let { page, id } = parseRoute();
 
     if (!views[page]) page = "home";
+
+    if (!state.currentUser && !GUEST_PAGES.includes(page)) {
+      page = "login";
+      history.replaceState(null, "", "#/login");
+    }
 
     if (page.startsWith("admin") && !state.isAdmin) {
       page = "login";
@@ -358,9 +368,14 @@
   backButton.addEventListener("click", () => navigate(parentRoute()));
 
   function updateMenu() {
-    $$("[data-guest-only]").forEach(n => { n.hidden = !!state.currentUser; });
-    $$("[data-user-only]").forEach(n => { n.hidden = !state.currentUser; });
-    $$("[data-admin-only]").forEach(n => { n.hidden = !state.isAdmin; });
+    const user = !!state.currentUser;
+    $$("#app-menu a, #app-menu button").forEach(n => {
+      if (n.hasAttribute("data-admin-only")) n.hidden = !state.isAdmin;
+      else if (n.hasAttribute("data-guest-only")) n.hidden = user;
+      else if (n.hasAttribute("data-user-only")) n.hidden = !user;
+      else n.hidden = !user && !["#/contact"].includes(n.getAttribute("href"));
+    });
+    $("#tabbar").hidden = !user;
   }
 
   /* 8. Cards */
@@ -990,7 +1005,8 @@
   async function start() {
     showLoading();
     try {
-      await Promise.all([loadData(), loadSession()]);
+      if (!sb) throw new Error("supabase library missing");
+      await loadSession();
     } catch (error) {
       console.error(error);
       showError("تعذر تحميل البيانات. تحقق من الاتصال وحاول مجدداً.");
