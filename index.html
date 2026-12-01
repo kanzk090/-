@@ -50,7 +50,7 @@
     <section id="view-home" class="view" data-view="home" hidden>
       <div class="profile">
         <figure class="owner">
-          <img id="owner-photo" class="owner-photo" src="assets/images/owner.jpg" width="160" height="160" alt="صورة صاحب الموسوعة">
+          <img id="owner-photo" class="owner-photo" src="owner.jpg" width="160" height="160" alt="صورة صاحب الموسوعة">
           <figcaption>هاشم شرف</figcaption>
         </figure>
         <div class="profile-body">
@@ -147,28 +147,15 @@
       <ul id="search-results" class="results-list"></ul>
     </section>
 
-    <!-- 7. الحسابات والاشتراكات -->
+    <!-- 7. الحسابات والاشتراكات (الحقول تُبنى من app.js) -->
     <section id="view-register" class="view" data-view="register" hidden>
       <h1>إنشاء حساب</h1>
-      <form id="form-register" class="form" novalidate>
-        <label>الاسم <input name="full_name" type="text" autocomplete="name" required></label>
-        <label>رقم الهاتف <input name="phone" type="tel" dir="ltr" autocomplete="tel" required></label>
-        <label>كلمة المرور <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
-        <p class="form-error" role="alert" hidden></p>
-        <button type="submit" class="btn">إنشاء الحساب</button>
-        <a href="#/login">لدي حساب بالفعل</a>
-      </form>
+      <form id="form-register" class="form" novalidate></form>
     </section>
 
     <section id="view-login" class="view" data-view="login" hidden>
       <h1>تسجيل الدخول</h1>
-      <form id="form-login" class="form" novalidate>
-        <label>رقم الهاتف <input name="phone" type="tel" dir="ltr" autocomplete="tel" required></label>
-        <label>كلمة المرور <input name="password" type="password" autocomplete="current-password" required></label>
-        <p class="form-error" role="alert" hidden></p>
-        <button type="submit" class="btn">دخول</button>
-        <a href="#/register">إنشاء حساب جديد</a>
-      </form>
+      <form id="form-login" class="form" novalidate></form>
     </section>
 
     <section id="view-verify-phone" class="view" data-view="verify-phone" hidden>
@@ -303,7 +290,8 @@
     <p>كنزك <span lang="en" dir="ltr">KANZAK</span> — الموسوعة العلمية لمواد التجميل</p>
     <p class="muted">العلم أساس المعرفة، والتوثيق أساس الثقة.</p>
   </footer>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" defer></script>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>
